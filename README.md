@@ -28,4 +28,6 @@ Open the page in Chrome, then Install app / Add to Home Screen. The first load i
 3. The host picks the track and laps (1–5) and taps **Start Race**. Empty spots race as CPUs; if someone drops out mid-race a CPU takes over their ski.
 4. Results show all 6 riders on every screen. **Rematch** goes back to the lobby with the same room.
 
-Connections are peer-to-peer (WebRTC via PeerJS and its free public signalling server), so online play needs an internet connection even when the game itself is installed. Some school, office or hotel Wi-Fi blocks peer-to-peer traffic; if joining fails, try mobile data. Single-player works offline as before.
+Connections are peer-to-peer (WebRTC via PeerJS and its free public signalling server), so online play needs an internet connection even when the game itself is installed. When two phones can't reach each other directly (common even on the same home Wi-Fi), the game falls back to free TURN relays (freeturn.net and turn.evan-brass.net, including TLS on port 443). The host should keep the game open on screen while friends join.
+
+If joining fails, the small grey line under the message shows where it stopped (e.g. "Waiting for the host to answer (try 3; you h2 s1 r1 · host h2 s1 r0)": h/s/r = direct, router and relay paths found). Single-player works offline as before.

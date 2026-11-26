@@ -1,6 +1,6 @@
 /* Jet Ski Racing service worker.
  * Bump CACHE (and this file) on every live push so installed copies update. */
-const CACHE = 'jet-ski-racing-v2';
+const CACHE = 'jet-ski-racing-v3';
 const PRECACHE = [
   './index.html',
   './manifest.webmanifest',
@@ -13,19 +13,25 @@ const PRECACHE = [
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE)
-      .then((cache) => cache.addAll(PRECACHE))
+      // cache: 'reload' skips the browser HTTP cache so a new version never precaches a stale page
+      .then((cache) => cache.addAll(PRECACHE.map((url) => new Request(url, { cache: 'reload' }))))
       .then(() => self.skipWaiting())
   );
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys()
-      .then((keys) => Promise.all(
-        keys.filter((key) => key !== CACHE).map((key) => caches.delete(key))
-      ))
-      .then(() => self.clients.claim())
-  );
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    const old = keys.filter((key) => key !== CACHE);
+    await Promise.all(old.map((key) => caches.delete(key)));
+    await self.clients.claim();
+    // This was an update (an older cache existed): reload open copies so they run the new version now,
+    // instead of the previously cached page until the next launch.
+    if (old.some((key) => key.indexOf('jet-ski-racing-') === 0)) {
+      const wins = await self.clients.matchAll({ type: 'window' });
+      wins.forEach((client) => { try { client.navigate(client.url); } catch (e) { /* next launch picks it up */ } });
+    }
+  })());
 });
 
 self.addEventListener('fetch', (event) => {
@@ -33,7 +39,7 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  // Only this site's own files; the online lobby (PeerJS broker) and anything cross-origin go straight to the network.
+  // Only this site's own files; the online lobby (PeerJS server, WebSocket) and anything cross-origin go straight to the network.
   if (url.origin !== self.location.origin) return;
   if (url.pathname.endsWith('/sw.js')) return;
 

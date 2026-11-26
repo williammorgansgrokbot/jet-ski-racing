@@ -248,6 +248,11 @@ body.online.inrace #nameTags{display:block}
 #netWait{position:absolute;left:50%;top:60%;transform:translateX(-50%);z-index:13;display:none;padding:calc(var(--u)*1.8) calc(var(--u)*4.5);font-size:calc(var(--u)*4.4);font-style:italic;text-transform:uppercase;white-space:nowrap}
 #netWait.show{display:block}
 #resList .cpuTag{font-size:.62em;margin-left:.5em;opacity:.75;letter-spacing:.06em}
+/* connection status / debug line: where a failed connect stopped */
+.netStat{display:block;font-family:system-ui,-apple-system,sans-serif;font-size:calc(var(--u)*2.6);line-height:1.25;opacity:.72;text-align:center;font-style:normal;letter-spacing:0;max-width:100%;overflow-wrap:anywhere}
+.netStat:empty{display:none}
+#onMsg .netStat{margin:calc(var(--u)*-1.6) auto calc(var(--u)*2.4);max-width:calc(var(--u)*120)}
+.lobSide .netStat{max-height:calc(var(--u)*7);overflow:hidden}
 </style>
 </head>
 <body>
@@ -348,12 +353,13 @@ body.online.inrace #nameTags{display:block}
           <div class="lobRow"><button id="lobTrkPrev" class="roundBtn stepBtn hostOnly" aria-label="Previous track">&#8249;</button><span id="lobTrack">Track</span><button id="lobTrkNext" class="roundBtn stepBtn hostOnly" aria-label="Next track">&#8250;</button></div>
           <div class="lobRow"><button id="lobLapMinus" class="roundBtn stepBtn hostOnly" aria-label="Fewer laps">&#8722;</button><span id="lobLaps">3 laps</span><button id="lobLapPlus" class="roundBtn stepBtn hostOnly" aria-label="More laps">+</button></div>
           <small id="lobHint" class="lobHint"></small>
+          <small id="lobStat" class="netStat"></small>
         </div>
         <div id="lobPlayers"></div>
       </div>
       <footer class="selFoot"><button id="lobLeave" class="btn alt small">Leave</button><button id="lobReady" class="btn clientOnly">Ready!</button><button id="lobStart" class="btn big hostOnly">Start Race</button></footer>
     </div>
-    <div id="onMsg" class="onPane"><div class="modal onModal"><h2 id="onMsgT" class="txt">Online</h2><p id="onMsgP"></p><div class="modalBtns"><button id="onMsgOk" class="btn">OK</button></div></div></div>
+    <div id="onMsg" class="onPane"><div class="modal onModal"><h2 id="onMsgT" class="txt">Online</h2><p id="onMsgP"></p><small id="netStat" class="netStat"></small><div class="modalBtns"><button id="onMsgOk" class="btn">OK</button></div></div></div>
   </section>
   <div id="nameTags"></div>
   <div id="netWait" class="panel">Finished! Waiting for the other racers…</div>
@@ -1792,8 +1798,22 @@ async function main() {
     const cpuName = (k) => (k === 0 ? 'ACE' : PALETTE[k].name.toUpperCase());
     const R3 = (v) => Math.round(v * 1000) / 1000;
     const peerOK = () => typeof window.Peer === 'function' && typeof window.RTCPeerConnection === 'function';
+    // ICE: Google STUN for direct paths, plus TURN relays for phones that cannot reach each other directly
+    // (no hairpin NAT, Wi-Fi client isolation, blocked mDNS). PeerJS's config replaces its defaults, so list everything.
+    // Override for testing or a private relay: ?ice=[...] or localStorage 'jsr.ice' (JSON RTCIceServer list); ?relay=1 forces relay-only.
+    // Two independent free relays (no account): UDP 3478 for home Wi-Fi, TLS on 5349 and 443 for networks that only let web traffic out.
+    const ICE = [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: ['turn:freeturn.net:3478', 'turns:freeturn.tel:5349'], username: 'free', credential: 'free' },
+      { urls: ['turn:turn.evan-brass.net:3478', 'turns:turn.evan-brass.net:443?transport=tcp'], username: 'user', credential: 'password' }
+    ];
+    function iceConfig() {
+      let servers = ICE;
+      try { const j = QS.get('ice') || localStorage.getItem('jsr.ice'); if (j) { const v = JSON.parse(j); if (Array.isArray(v) && v.length) servers = v; } } catch (e) { /* keep defaults */ }
+      const c = { iceServers: servers, sdpSemantics: 'unified-plan' }; if (QS.get('relay') === '1') c.iceTransportPolicy = 'relay'; return c;
+    }
     function mkPeer(id) {
-      const o = { debug: 0 };
+      const o = { debug: 0, config: iceConfig() };
       if (QS.get('peerhost')) { o.host = QS.get('peerhost'); o.port = parseInt(QS.get('peerport') || '9000', 10); o.path = QS.get('peerpath') || '/'; o.secure = QS.get('peersecure') === '1'; }
       return id ? new window.Peer(id, o) : new window.Peer(o);
     }
@@ -1804,39 +1824,67 @@ async function main() {
       $('onMsgT').textContent = title; $('onMsgP').textContent = text || ''; const b = $('onMsgOk'); b.textContent = okTxt || 'OK'; N.msgOk = onOk || null; b.style.display = okTxt === '' ? 'none' : '';
       if (G_.state !== 'online') openOnline('onMsg'); else pane('onMsg');
     }
-    function fail(title, text) { teardown(); msg(title, text, 'OK', () => pane('onMenu')); }
+    function stat(t) { N.stat = t; $('netStat').textContent = t; $('lobStat').textContent = t; try { console.info('[online] ' + t); } catch (e) { /* */ } }
+    function fail(title, text, code) { const at = N.stat; teardown(); msg(title, text, 'OK', () => pane('onMenu')); stat(code ? 'Stopped at: ' + (at || '?') + ' · error: ' + code : ''); }
+    function quiet(p) { if (p) setTimeout(() => { try { p.destroy(); } catch (e) { /* */ } }, 50); }
+    function reconnectSoon(p, ms) { clearTimeout(N.recoT); N.recoT = setTimeout(() => { if (N.peer === p && !p.destroyed && p.disconnected && N.on && !N.leaving) { try { p.reconnect(); } catch (e) { /* retried on next visibility / error */ } } }, ms || 1000); }
+    const NETERR = { network: 1, 'server-error': 1, 'socket-error': 1, 'socket-closed': 1, disconnected: 1 };
+    function iceState(c) { const pc = c && c.peerConnection; return pc ? (pc.iceConnectionState || 'new') : 'signalling'; }
+    const ICE_LBL = { signalling: 'Finding host…', new: 'Waiting for the host to answer…', checking: 'Connecting (trying direct and relay paths)…', connected: 'Connected', completed: 'Connected', disconnected: 'Connection unstable…', failed: 'No network path to the host', closed: 'Connection closed' };
+    function candSum(c) { // e.g. "you h2 s1 r1 · host h2 s1 r0": did this phone reach STUN (s) / a TURN relay (r)?
+      const pc = c && c.peerConnection; if (!pc || !pc.getStats) return Promise.resolve('no peer connection');
+      return pc.getStats().then((st) => { const L = { host: 0, srflx: 0, prflx: 0, relay: 0 }, R = { host: 0, srflx: 0, prflx: 0, relay: 0 }; let any = 0;
+        st.forEach((r) => { if (r.type === 'local-candidate' && L[r.candidateType] !== undefined) L[r.candidateType]++; if (r.type === 'remote-candidate' && R[r.candidateType] !== undefined) { R[r.candidateType]++; any++; } });
+        const f = (o) => 'h' + o.host + ' s' + o.srflx + ' r' + o.relay; return 'you ' + f(L) + ' · host ' + (any ? f(R) : 'none received'); }).catch(() => 'no stats');
+    }
+    function pathType(c) { // which path ICE picked: direct on the same network, direct through the router, or a TURN relay
+      const pc = c && c.peerConnection; if (!pc || !pc.getStats) return Promise.resolve('?');
+      return pc.getStats().then((st) => { let pair = null, sel = null; st.forEach((r) => { if (r.type === 'transport' && r.selectedCandidatePairId) sel = r.selectedCandidatePairId; });
+        st.forEach((r) => { if (r.type === 'candidate-pair' && ((sel && r.id === sel) || (!sel && r.state === 'succeeded' && (r.nominated || r.selected)))) pair = pair || r; });
+        if (!pair) return '?'; let lt = '?'; st.forEach((r) => { if (r.id === pair.localCandidateId) lt = r.candidateType; });
+        let rt = '?'; st.forEach((r) => { if (r.id === pair.remoteCandidateId) rt = r.candidateType; });
+        return lt === 'relay' || rt === 'relay' ? 'relay' : lt === 'host' && rt === 'host' ? 'direct, same network' : 'direct'; }).catch(() => '?');
+    }
     function errText(e) {
-      const t = (e && e.type) || '';
-      if (t === 'peer-unavailable') return ['Room not found', 'No room with code ' + N.code + '. Check the code with the host and try again.'];
-      if (t === 'browser-incompatible') return ['Online not supported', 'This browser cannot do online play. Try a current Safari or Chrome.'];
-      return ['Could not connect', 'The online connection failed. Check your internet and try again. ' + STRICT];
+      const t = (e && e.type) || 'unknown';
+      if (t === 'peer-unavailable') return ['Room not found', 'No room with code ' + N.code + '. Check the code, and make sure the host keeps the game open on screen.', t];
+      if (t === 'browser-incompatible') return ['Online not supported', 'This browser cannot do online play. Try a current Safari or Chrome.', t];
+      if (NETERR[t] || t === 'server-error') return ['Could not reach the server', 'The online lobby server did not answer. Check your internet and try again. ' + STRICT, t];
+      return ['Could not connect', 'The online connection failed. Check your internet and try again. ' + STRICT, t];
     }
     // ---------- host ----------
     function host() {
       if (!peerOK()) { msg('Online not supported', 'This browser cannot do online play. Try a current Safari or Chrome.'); return; }
-      const nm = clean($('onName').value) || 'HOST'; store.set('name', nm); N.retries = 0; N.role = 'host';
+      const nm = clean($('onName').value) || 'HOST'; store.set('name', nm); N.retries = 0; N.hostTries = 0; N.role = 'host';
       const tryOpen = () => {
-        N.code = randCode(); msg('Creating room…', 'Connecting to the online lobby.', 'Cancel', () => { teardown(); pane('onMenu'); });
+        N.code = randCode(); msg('Creating room…', 'Connecting to the online lobby.', 'Cancel', () => { teardown(); pane('onMenu'); }); stat('Contacting server…');
         let p; try { p = mkPeer('jsr-' + N.code); } catch (e) { fail.apply(null, errText(e)); return; } N.peer = p;
-        N.joinTimer = setTimeout(() => { if (!N.on && N.role === 'host') fail('Could not connect', 'The online lobby did not answer. ' + STRICT); }, 15000);
+        clearTimeout(N.joinTimer);
+        N.joinTimer = setTimeout(() => { if (N.peer !== p || N.on) return; if (N.hostTries++ < 1) { stat('Server slow, retrying…'); quiet(p); tryOpen(); } else fail('Could not reach the server', 'The online lobby server did not answer. ' + STRICT, 'server-timeout'); }, 12000);
         p.on('open', () => {
-          if (N.peer !== p) return; clearTimeout(N.joinTimer); N.on = true; N.phase = 'lobby'; N.mySlot = 0; N.players = [];
+          if (N.peer !== p) return; clearTimeout(N.joinTimer);
+          if (N.on) { stat('Room ' + N.code + ' open again'); return; } // came back after a server reconnect
+          N.on = true; N.phase = 'lobby'; N.mySlot = 0; N.players = [];
           for (let k = 0; k < MAXP; k++) N.players.push(null);
           N.players[0] = { name: nm, ready: true, conn: null, last: now() };
-          startTimer(); showLobby();
+          startTimer(); showLobby(); stat('Room open · keep this screen on while friends join');
         });
         p.on('connection', (c) => { if (N.peer === p) onConn(c); });
-        p.on('disconnected', () => { if (N.on && !N.leaving) { try { p.reconnect(); } catch (e) { /* data channels keep running */ } } });
+        p.on('disconnected', () => { if (N.peer !== p || N.leaving || !N.on) return; stat('Server link lost, reconnecting… (racers stay connected)'); reconnectSoon(p, 800); });
         p.on('error', (e) => {
-          if (N.peer !== p) return;
-          if (e && e.type === 'unavailable-id' && !N.on && N.retries++ < 5) { clearTimeout(N.joinTimer); try { p.destroy(); } catch (x) { /* */ } tryOpen(); return; }
-          if (N.on && e && (e.type === 'network' || e.type === 'server-error' || e.type === 'socket-error' || e.type === 'socket-closed')) return; // lobby link blips are fine once racers are connected
-          if (!N.on) fail.apply(null, errText(e));
+          if (N.peer !== p) return; const t = (e && e.type) || 'unknown';
+          if (t === 'unavailable-id') {
+            if (!N.on && N.retries++ < 5) { clearTimeout(N.joinTimer); quiet(p); tryOpen(); return; }
+            if (N.on) { stat('Re-opening room ' + N.code + '…'); reconnectSoon(p, 4000); return; } // the server still holds our old link; it frees it shortly
+          }
+          if (N.on) { stat('Server link: ' + t + ' (racers stay connected)'); if (NETERR[t]) reconnectSoon(p, 3000); return; }
+          fail.apply(null, errText(e));
         });
       };
       tryOpen();
     }
     function onConn(conn) {
+      conn.on('open', () => { pathType(conn).then((t) => { conn.path = t; }); });
       conn.on('data', (d) => { try { hostData(conn, d); } catch (e) { console.warn('net', e); } });
       conn.on('close', () => hostDrop(conn)); conn.on('error', () => hostDrop(conn));
     }
@@ -1852,6 +1900,7 @@ async function main() {
         if (slot < 0) { send(conn, { t: 'deny', why: 'full' }); setTimeout(() => { try { conn.close(); } catch (e) { /* */ } }, 400); return; }
         conn.slot = slot; N.players[slot] = { name: clean(d.name) || ('RIDER' + slot), ready: false, conn: conn, last: now() };
         send(conn, { t: 'welcome', slot: slot, code: N.code }); broadcastLobby(); Snd.click();
+        const pn = N.players[slot].name; setTimeout(() => { pathType(conn).then((t) => { conn.path = t; if (N.players[slot] && N.players[slot].conn === conn) stat(pn + ' joined (' + t + ')'); }); }, 300);
       } else if (d.t === 'ready') { const p = N.players[k]; if (p && p.conn === conn) { p.ready = !!d.v; broadcastLobby(); } }
       else if (d.t === 'st') { if (N.raceReady && k !== undefined) onSample(k, d); }
       else if (d.t === 'bye') hostDrop(conn);
@@ -1879,23 +1928,44 @@ async function main() {
       if (!peerOK()) { msg('Online not supported', 'This browser cannot do online play. Try a current Safari or Chrome.'); return; }
       const code = clean($('onCodeIn').value).replace(/ /g, '');
       if (code.length !== 4) { msg('Room code', 'Type the 4-letter room code from the host.', 'OK', () => pane('onMenu')); return; }
-      const nm = clean($('onName').value) || 'RIDER'; store.set('name', nm); N.role = 'client'; N.code = code;
-      msg('Joining ' + code + '…', 'Connecting to the room.', 'Cancel', () => { teardown(); pane('onMenu'); });
+      const nm = clean($('onName').value) || 'RIDER'; store.set('name', nm); N.role = 'client'; N.code = code; N.jTry = 0; N.jStart = now();
+      msg('Joining ' + code + '…', 'Connecting to the room.', 'Cancel', () => { teardown(); pane('onMenu'); }); stat('Contacting server…');
       let p; try { p = mkPeer(); } catch (e) { fail.apply(null, errText(e)); return; } N.peer = p;
-      N.joinTimer = setTimeout(() => { if (!N.on && N.role === 'client') fail('Could not connect', 'Could not reach room ' + code + '. ' + STRICT); }, 15000);
-      p.on('open', () => {
-        if (N.peer !== p) return; const c = p.connect('jsr-' + code, { reliable: true, serialization: 'json' }); N.conn = c;
-        c.on('open', () => { send(c, { t: 'hello', name: nm, v: 1 }); });
-        c.on('data', (d) => { try { clientData(d); } catch (e) { console.warn('net', e); } });
-        c.on('close', () => { if (N.conn === c) clientLost(); }); c.on('error', () => { if (N.conn === c) clientLost(); });
+      clearTimeout(N.joinTimer); N.joinTimer = setTimeout(() => { if (N.peer === p && !N.on && !p.open) fail('Could not reach the server', 'The online lobby server did not answer. ' + STRICT, 'server-timeout'); }, 12000);
+      p.on('open', () => { if (N.peer !== p || N.on) return; clearTimeout(N.joinTimer); attempt(p, nm); });
+      p.on('disconnected', () => { if (N.peer === p && N.on && !N.leaving) { stat('Server link lost (still connected to host)'); reconnectSoon(p, 1500); } });
+      p.on('error', (e) => {
+        if (N.peer !== p) return; const t = (e && e.type) || 'unknown';
+        if (!N.on && t === 'peer-unavailable') {
+          if (now() - N.jStart < 30000) { stat('Room ' + code + ' not found yet, retrying… (host: keep the game on screen)'); dropConn(); clearTimeout(N.connT); N.connT = setTimeout(() => { if (N.peer === p && !N.on) attempt(p, nm); }, 2500); return; }
+          fail.apply(null, errText(e)); return;
+        }
+        if (N.on && NETERR[t]) { stat('Server link: ' + t + ' (still connected to host)'); reconnectSoon(p, 3000); return; }
+        if (!N.on) { fail.apply(null, errText(e)); return; }
+        if (t === 'peer-unavailable' || t === 'webrtc') clientLost(t);
       });
-      p.on('disconnected', () => { if (N.on && !N.leaving) { try { p.reconnect(); } catch (e) { /* */ } } });
-      p.on('error', (e) => { if (N.peer !== p) return; if (N.on && e && e.type !== 'peer-unavailable' && e.type !== 'webrtc') return; if (!N.on) fail.apply(null, errText(e)); else clientLost(); });
     }
-    function clientLost() { if (N.leaving || !N.role) return; const wasOn = N.on; leaveRace(); fail(wasOn ? 'Connection lost' : 'Could not connect', wasOn ? 'The connection to the host dropped. ' + STRICT : 'Could not reach room ' + N.code + '. ' + STRICT); }
+    function dropConn() { const c = N.conn; N.conn = null; if (c) { try { c.close(); } catch (e) { /* */ } } }
+    function attempt(p, nm) { // one data-connection try to the host; retried on timeout or ICE failure
+      N.jTry++; dropConn(); stat('Finding host… (try ' + N.jTry + ')');
+      const c = p.connect('jsr-' + N.code, { reliable: true, serialization: 'json' }); N.conn = c; N.iceSeen = '';
+      const retry = (why) => { if (N.conn !== c || N.on) return; clearTimeout(N.connT); clearInterval(N.joinPoll); N.conn = null; // stop events from this try
+        candSum(c).then((cs) => { try { c.close(); } catch (e) { /* */ } if (N.peer !== p || N.on) return;
+          if (N.jTry < 3) { stat('No connection (ice ' + why + '; ' + cs + '), retrying…'); setTimeout(() => { if (N.peer === p && !N.on) attempt(p, nm); }, 600); }
+          else { stat('Waiting for the host to answer (try ' + N.jTry + '; ' + cs + ')'); fail('Could not connect', 'Found room ' + N.code + ' but could not open a connection to the host. ' + STRICT, 'ice-' + why); } }); };
+      clearTimeout(N.connT); N.connT = setTimeout(() => retry(iceState(c)), N.jTry === 1 ? 20000 : 15000); // relays over TLS can take a few seconds on phones
+      clearInterval(N.joinPoll); N.joinPoll = setInterval(() => { if (N.conn !== c || N.on) { clearInterval(N.joinPoll); return; } const st = iceState(c);
+        if (st !== N.iceSeen) { N.iceSeen = st; stat((ICE_LBL[st] || st) + ' (try ' + N.jTry + ')'); } if (st === 'failed') retry('failed'); }, 400);
+      c.on('open', () => { if (N.conn !== c) return; clearTimeout(N.connT); clearInterval(N.joinPoll); stat('Connected · joining room…'); send(c, { t: 'hello', name: nm, v: 2 });
+        pathType(c).then((t) => { N.path = t; if (N.conn === c) stat('Connected (' + t + ')' + (N.on ? '' : ' · joining room…')); }); });
+      c.on('data', (d) => { if (N.conn !== c) return; try { clientData(d); } catch (e) { console.warn('net', e); } });
+      c.on('close', () => { if (N.conn === c && N.on) clientLost('closed'); });
+      c.on('error', (e) => { if (N.conn === c && N.on) clientLost((e && e.type) || 'conn-error'); });
+    }
+    function clientLost(why) { if (N.leaving || !N.role) return; const wasOn = N.on; leaveRace(); fail(wasOn ? 'Connection lost' : 'Could not connect', wasOn ? 'The connection to the host dropped. ' + STRICT : 'Could not reach room ' + N.code + '. ' + STRICT, why || 'timeout'); }
     function clientData(d) {
       if (!d || typeof d !== 'object') return; N.lastHost = now();
-      if (d.t === 'welcome') { clearTimeout(N.joinTimer); N.on = true; N.mySlot = d.slot; N.phase = 'lobby'; N.ready = false; startTimer(); showLobby(); }
+      if (d.t === 'welcome') { clearTimeout(N.joinTimer); clearTimeout(N.connT); clearInterval(N.joinPoll); N.on = true; N.mySlot = d.slot; N.phase = 'lobby'; N.ready = false; startTimer(); showLobby(); stat('In room ' + N.code + (N.path && N.path !== '?' ? ' (' + N.path + ')' : '')); }
       else if (d.t === 'deny') { fail(d.why === 'full' ? 'Room full' : 'Race in progress', d.why === 'full' ? 'That room already has 6 racers.' : 'That race already started. Join when the host opens the lobby for a rematch.'); }
       else if (d.t === 'lobby') { N.players = d.players; N.track = d.track; N.laps = d.laps; const me = N.players[N.mySlot]; if (me) N.ready = !!me.ready; renderLobby(); }
       else if (d.t === 'start') startNetRace(d);
@@ -2011,11 +2081,11 @@ async function main() {
       if (N.role === 'host') {
         if (racing) broadcast({ t: 'snap', ts: t, st: world.state, rt: R3(world.raceT), r: world.riders.map((r) => { const s = sampleOf(r); s.push(r.cpu || r.dropped ? 1 : 0); return s; }) });
         else if (t - N.lastPing > 2000) { N.lastPing = t; broadcast(lobbyMsg()); }
-        const lim = G_.state === 'racing' ? 8000 : 20000; for (let k = 1; k < MAXP; k++) { const p = N.players[k]; if (p && p.conn && t - p.last > lim) hostDrop(p.conn); }
+        const lim = G_.state === 'racing' ? 8000 : 45000; for (let k = 1; k < MAXP; k++) { const p = N.players[k]; if (p && p.conn && t - p.last > lim) hostDrop(p.conn); }
       } else {
         if (racing && world.player) send(N.conn, { t: 'st', ts: t, rt: R3(world.raceT), s: sampleOf(world.player) });
         else if (t - N.lastPing > 2000) { N.lastPing = t; send(N.conn, { t: 'ping' }); }
-        if (t - N.lastHost > 10000) clientLost();
+        if (t - N.lastHost > (G_.state === 'racing' ? 12000 : 30000)) clientLost('host-timeout');
       }
     }
     const tagV = new THREE.Vector3();
@@ -2037,7 +2107,7 @@ async function main() {
       }
     }
     function teardown() {
-      clearInterval(N.timer); clearTimeout(N.joinTimer); const p = N.peer; N.peer = null; N.conn = null;
+      clearInterval(N.timer); clearTimeout(N.joinTimer); clearTimeout(N.connT); clearInterval(N.joinPoll); clearTimeout(N.recoT); const p = N.peer; N.peer = null; N.conn = null; N.path = '';
       if (p) setTimeout(() => { try { p.destroy(); } catch (e) { /* */ } }, 200);
       N.on = false; N.role = ''; N.raceReady = false; N.phase = 'idle'; N.players = []; N.results = null; N.leaving = false;
       LAPS = 3; $('lapOf').textContent = '/3'; document.body.classList.remove('online', 'netHost'); $('netWait').classList.remove('show');
@@ -2073,7 +2143,11 @@ async function main() {
     // focusing a text box must never scroll the overflow:hidden game layer (would clip the UI); iOS keyboard can also scroll the window
     { const app = $('app'); app.addEventListener('scroll', () => { if (app.scrollTop || app.scrollLeft) { app.scrollTop = 0; app.scrollLeft = 0; } });
       ['onName', 'onCodeIn'].forEach((id) => $(id).addEventListener('blur', () => { setTimeout(() => { if (window.scrollY || window.scrollX) window.scrollTo(0, 0); app.scrollTop = 0; }, 60); })); }
-    window.addEventListener('pagehide', () => { if (N.on) { if (N.role === 'host') broadcast({ t: 'closed' }); else send(N.conn, { t: 'bye' }); } });
+    window.addEventListener('pagehide', (e) => { if (N.on && !(e && e.persisted)) { if (N.role === 'host') broadcast({ t: 'closed' }); else send(N.conn, { t: 'bye' }); } });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden || !N.role) return; const t = now(); N.lastHost = t; N.players.forEach((pl) => { if (pl) pl.last = t; });
+      const p = N.peer; if (p && !p.destroyed && p.disconnected && !N.leaving && N.on) { stat('Back: reconnecting to the server…'); try { p.reconnect(); } catch (e) { /* */ } }
+    });
     // online versions of the pause / results buttons; single-player keeps the originals
     const sp = { pause: UI.cbs.pause, resume: UI.cbs.resume, restart: UI.cbs.restart, quit: UI.cbs.quit, again: UI.cbs.again, tracks: UI.cbs.tracks };
     UI.cbs.pause = () => { if (!N.on) return sp.pause(); if (G_.state !== 'racing' || G_.cd >= 0) return; $('pRestart').style.display = 'none'; UI.show('pause', true); };
