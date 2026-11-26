@@ -6,6 +6,7 @@ A 3D arcade jet ski racer that runs in the browser as one standalone `index.html
 
 - 3 tracks (Tropical Lagoon, Canyon River, Sunset Harbor), 3 laps against 5 CPU riders, buoy gates, ramps and flip tricks.
 - Touch, keyboard and gamepad controls.
+- Online head-to-head: up to 6 players in one room, CPUs fill the empty spots.
 
 ## Controls
 | | Keyboard | Touch | Controller (Bluetooth, standard mapping) |
@@ -20,3 +21,11 @@ Pair a Bluetooth controller with your device, open the page, press any button. W
 
 ## Install (Android)
 Open the page in Chrome, then Install app / Add to Home Screen. The first load is about 12 MB (the whole game is one HTML file) and is cached for offline play. iPhone: use Share → Add to Home Screen; the game still plays in Safari as before.
+
+## Online races (up to 6 players)
+1. Track select → **Online** → enter your name → **Host Online**. You get a 4-letter room code.
+2. Friends open the game, tap **Online**, type the code and **Join** (up to 5 others). Everyone taps **Ready!**
+3. The host picks the track and laps (1–5) and taps **Start Race**. Empty spots race as CPUs; if someone drops out mid-race a CPU takes over their ski.
+4. Results show all 6 riders on every screen. **Rematch** goes back to the lobby with the same room.
+
+Connections are peer-to-peer (WebRTC via PeerJS and its free public signalling server), so online play needs an internet connection even when the game itself is installed. Some school, office or hotel Wi-Fi blocks peer-to-peer traffic; if joining fails, try mobile data. Single-player works offline as before.

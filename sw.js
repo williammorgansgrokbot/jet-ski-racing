@@ -1,6 +1,6 @@
 /* Jet Ski Racing service worker.
  * Bump CACHE (and this file) on every live push so installed copies update. */
-const CACHE = 'jet-ski-racing-v1';
+const CACHE = 'jet-ski-racing-v2';
 const PRECACHE = [
   './index.html',
   './manifest.webmanifest',
@@ -33,6 +33,8 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
+  // Only this site's own files; the online lobby (PeerJS broker) and anything cross-origin go straight to the network.
+  if (url.origin !== self.location.origin) return;
   if (url.pathname.endsWith('/sw.js')) return;
 
   if (request.mode === 'navigate') {
